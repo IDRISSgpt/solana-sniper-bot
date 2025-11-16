@@ -1,4 +1,26 @@
-node_modules/
-.env
-keys/*.json
-.aider*
+# Ignore everything
+*
+
+# Allow Git to track only source and config files
+!.gitignore
+!package.json
+!package-lock.json
+!ecosystem.config.cjs
+!ecosystem.config.cjs.bak
+
+# Main project folders
+!bot/
+!scripts/
+!utils/
+!dashboard/
+!tools/
+
+# Data/config directories
+!data/
+!keys/
+
+# Allow project files
+!start.mjs
+!restart.sh
+!test-*.mjs
+!getWalletAddress.mjs
