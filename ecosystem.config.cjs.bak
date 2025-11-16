@@ -1,0 +1,290 @@
+// File: ecosystem.config.cjs
+// ✅ Final Unified PM2 Ecosystem Config — 2025-10 Elite Pro + Adaptive Edition
+// Full Daemon Lineup: telegram, sniper, autosell, missed-retry, self-check, dashboard, hb-watch
+
+const path = require("path");
+const ROOT = __dirname;
+
+// ──────────────────────────────
+// Paths & constants
+// ──────────────────────────────
+const meterFileAbs = path.join(ROOT, "data/metrics/req-meter.json");
+const DOTENV_PATH = path.join(ROOT, ".env");
+const dotenvPreload = ["-r", "dotenv/config"];
+
+// Node args
+const baseNodeArgsSmall = [
+  ...dotenvPreload,
+  "--enable-source-maps",
+  "--dns-result-order=ipv4first",
+  "--max-old-space-size=512",
+];
+const baseNodeArgsLarge = [
+  ...dotenvPreload,
+  "--enable-source-maps",
+  "--dns-result-order=ipv4first",
+  "--max-old-space-size=1024",
+];
+
+// Metered hosts (for req-meter + limiter telemetry)
+const METER_HOSTS = [
+  "chainstream",
+  "mainnet.helius-rpc.com",
+  "solana-mainnet.api.syndica.io",
+  "quote-api.jup.ag",
+  "lite-api.jup.ag",
+  "api.jup.ag",
+  "tokens.jup.ag",
+  "api.dexscreener.com",
+  "api.helius.xyz",
+  "sender.helius-rpc.com",
+  "mainnet.block-engine.jito.wtf",
+].join(",");
+
+// RPC hedge defaults (QuickNode-only)
+const QUICKNODE_URL =
+  process.env.QUICKNODE_URL ||
+  "https://solana-mainnet.g.quicknode.com/${QUICKNODE_API_KEY}";
+const RPC_HEDGE_DELAY_MS = process.env.RPC_HEDGE_DELAY_MS || "80";
+const RPC_HEDGE_MAX_FANOUT = process.env.RPC_HEDGE_MAX_FANOUT || "2";
+
+// Shared adaptive limiter knobs
+const RL_COMMON = {
+  RATE_LIMITER_MODE: "adaptive",
+  RL_DECAY_FACTOR: "0.75",
+  RL_DECAY_FLOOR_PCT: "50",
+  RL_RECOVERY_MS: "60000",
+  RL_TELEMETRY_MS: "30000",
+  DEBUG_429: "1",
+  HELIUS_QPM: "180",
+  DS_QPM: "30",
+  JITO_QPM: "300",
+  JUP_PRO_QPM: "480",
+  JUP_ULTRA_QPM: "900",
+};
+
+// ──────────────────────────────
+// PM2 apps
+// ──────────────────────────────
+module.exports = {
+  apps: [
+    // 🔹 Telegram Bot
+    {
+      name: "telegram",
+      cwd: ROOT,
+      script: "bot/utils/telegramBot.mjs",
+
+      interpreter: "node",
+      node_args: baseNodeArgsSmall,
+      max_memory_restart: "300M",
+      autorestart: true,
+      exp_backoff_restart_delay: 2000,
+      env: {
+        DOTENV_CONFIG_PATH: DOTENV_PATH,
+        TELEGRAM_DISABLE: "0",
+        TELEGRAM_SEND_ONLY: "false",
+        DASHBOARD_ENABLED: "false",
+        METER_FILE: meterFileAbs,
+        METER_HOST_FILTER: METER_HOSTS,
+        ...RL_COMMON,
+      },
+    },
+
+    // 🔹 Sniper (AutoBuy)
+    {
+      name: "sniper",
+      cwd: ROOT,
+      script: "bot/listeners/mintListener.mjs",
+      interpreter: "node",
+      node_args: baseNodeArgsLarge,
+      max_memory_restart: "600M",
+      autorestart: true,
+      exp_backoff_restart_delay: 2000,
+      kill_timeout: 5000,
+      restart_delay: 1000,
+      env: {
+        DOTENV_CONFIG_PATH: DOTENV_PATH,
+        METER_FILE: meterFileAbs,
+        METER_HOST_FILTER: METER_HOSTS,
+        TELEGRAM_DISABLE: "true",
+        TELEGRAM_SEND_ONLY: "true",
+        HEARTBEAT_FILE: path.join(ROOT, "data/heartbeat.txt"),
+        HEARTBEAT_JSON: path.join(ROOT, "data/heartbeat.json"),
+        DATA_DIR: path.join(ROOT, "data"),
+
+        // enable listeners & probes
+        MINT_LISTENER_ENABLED: "true",
+        MINT_LISTENER_AUTOSTART: "true",
+        WS_LIQ_PROBE_ENABLED: "true",
+        AUTO_BUY_ENABLED: "true",
+        AUTO_SELL_ENABLED: "true",
+        AUTOSELL_ENABLED: "true",
+        AUTOSELL_AUTOSTART: "true",
+
+        LP_MIN_SOL: "0.02",
+        POOL_MIN_LP_SOL: "0.02",
+        ENTRY_EXITABILITY_GATE: "true",
+        MOMENTUM_ENABLED: "true",
+        MAX_ACTIVE_BUYS: "1",
+
+        // Jito
+        JITO_ENABLED: process.env.JITO_ENABLED || "false",
+        JITO_ENGINE_URL:
+          process.env.JITO_ENGINE_URL ||
+          "https://mainnet.block-engine.jito.wtf/api/v1/bundles",
+        JITO_FEE_LAMPORTS: process.env.JITO_FEE_LAMPORTS || "100000",
+        JITO_BUNDLE_MODE: "true",
+        JITO_DEBUG: "false",
+
+        // RPC / hedge
+        HELIUS_URL,
+        SYNDICA_URL,
+        RPC_HEDGE_DELAY_MS,
+        RPC_HEDGE_MAX_FANOUT,
+        RPC_POOL_ENABLED: "true",
+        RPC_ENFORCE_HELIUS: process.env.RPC_ENFORCE_HELIUS || "false",
+
+        // Rate limiter + multi-key rotation
+        ...RL_COMMON,
+        HELIUS_API_KEYS: process.env.HELIUS_API_KEYS,
+        SYNDICA_API_KEYS: process.env.SYNDICA_API_KEYS,
+        JUP_API_KEYS: process.env.JUP_API_KEYS,
+      },
+    },
+
+    // 🔹 AutoSell
+    {
+      name: "autosell",
+      cwd: ROOT,
+      script: "bot/daemons/autoSellDaemon.mjs",
+      interpreter: "node",
+      node_args: baseNodeArgsSmall,
+      max_memory_restart: "400M",
+      autorestart: true,
+      exp_backoff_restart_delay: 2000,
+      env: {
+        DOTENV_CONFIG_PATH: DOTENV_PATH,
+        METER_FILE: meterFileAbs,
+        METER_HOST_FILTER: METER_HOSTS,
+        TELEGRAM_DISABLE: "true",
+        TELEGRAM_SEND_ONLY: "true",
+
+        AUTOSELL_ENABLED: "true",
+        AUTOSELL_AUTOSTART: "true",
+        AUTO_SELL_ENABLED: "true",
+        DRY_RUN: process.env.DRY_RUN || "false",
+        FORCE_UNPARK: process.env.FORCE_UNPARK || "0",
+
+        TAKE_PROFIT_PCT: "30",
+        STOP_LOSS_PCT: "-30",
+        TRAIL_START_PCT: "10",
+        TRAIL_GIVEBACK_PCT: "10",
+        MIN_HOLD_MS: "120000",
+        SELL_SLIPPAGE_BPS: "900",
+        AUTOSELL_DEBUG: "true",
+
+        WS_LIQ_PROBE_ENABLED: "true",
+        RPC_ENFORCE_HELIUS: process.env.RPC_ENFORCE_HELIUS || "false",
+
+        // Jito
+        JITO_ENABLED: process.env.JITO_ENABLED || "false",
+        JITO_ENGINE_URL:
+          process.env.JITO_ENGINE_URL ||
+          "https://mainnet.block-engine.jito.wtf/api/v1/bundles",
+        JITO_FEE_LAMPORTS: process.env.JITO_FEE_LAMPORTS || "100000",
+        JITO_BUNDLE_MODE: "true",
+
+        // RPC / hedge
+        HELIUS_URL,
+        SYNDICA_URL,
+        RPC_HEDGE_DELAY_MS,
+        RPC_HEDGE_MAX_FANOUT,
+        RPC_POOL_ENABLED: "true",
+
+        // Adaptive limiter shared knobs
+        ...RL_COMMON,
+        HELIUS_API_KEYS: process.env.HELIUS_API_KEYS,
+        SYNDICA_API_KEYS: process.env.SYNDICA_API_KEYS,
+        JUP_API_KEYS: process.env.JUP_API_KEYS,
+      },
+    },
+
+    // 🔹 Missed Retry
+    {
+      name: "missed-retry",
+      cwd: ROOT,
+      script: "bot/daemons/missedRetry.mjs",
+      interpreter: "node",
+      node_args: baseNodeArgsSmall,
+      max_memory_restart: "200M",
+      autorestart: true,
+      exp_backoff_restart_delay: 2000,
+      env: {
+        DOTENV_CONFIG_PATH: DOTENV_PATH,
+        TELEGRAM_DISABLE: "1",
+        RETRY_ENABLED: "true",
+        ...RL_COMMON,
+      },
+    },
+
+    // 🔹 Self Check
+    {
+      name: "self-check",
+      cwd: ROOT,
+      script: "bot/daemons/self-check.mjs",
+      interpreter: "node",
+      node_args: baseNodeArgsSmall,
+      max_memory_restart: "200M",
+      autorestart: true,
+      exp_backoff_restart_delay: 2000,
+      env: {
+        DOTENV_CONFIG_PATH: DOTENV_PATH,
+        TELEGRAM_DISABLE: "1",
+        ...RL_COMMON,
+      },
+    },
+
+    // 🔹 Dashboard
+    {
+      name: "dashboard",
+      cwd: ROOT,
+      script: "dashboard/server.mjs",
+      interpreter: "node",
+      node_args: baseNodeArgsSmall,
+      max_memory_restart: "400M",
+      autorestart: true,
+      exp_backoff_restart_delay: 2000,
+      env: {
+        DOTENV_CONFIG_PATH: DOTENV_PATH,
+        DASHBOARD_ENABLED: "true",
+        WEB_SERVER_ENABLED: "true",
+        DASHBOARD_PORT: "3030",
+        DASHBOARD_CORS: "true",
+        BIND_HOST: "0.0.0.0",
+        TELEGRAM_DISABLE: "1",
+        ...RL_COMMON,
+      },
+    },
+
+    // 🔹 Heartbeat Watch
+    {
+      name: "hb-watch",
+      cwd: ROOT,
+      script: "scripts/heartbeat-watch.mjs",
+      interpreter: "node",
+      node_args: baseNodeArgsSmall,
+      max_memory_restart: "200M",
+      autorestart: true,
+      exp_backoff_restart_delay: 2000,
+      env: {
+        DOTENV_CONFIG_PATH: DOTENV_PATH,
+        TARGET_NAME: "sniper",
+        HEARTBEAT_FILE: path.join(ROOT, "data/heartbeat.txt"),
+        HEARTBEAT_MAX_AGE_MS: "180000",
+        HEARTBEAT_POLL_MS: "60000",
+        TELEGRAM_DISABLE: "1",
+        ...RL_COMMON,
+      },
+    },
+  ],
+};
