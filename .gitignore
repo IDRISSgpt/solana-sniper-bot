@@ -1,26 +1,25 @@
-# Ignore everything
+# Ignore nothing by default
+# (We want the entire repo tracked)
+!.gitignore
+
+# Allow everything
 *
 
-# Allow Git to track only source and config files
-!.gitignore
-!package.json
-!package-lock.json
-!ecosystem.config.cjs
-!ecosystem.config.cjs.bak
-
-# Main project folders
+# But explicitly include all folders
 !bot/
-!scripts/
 !utils/
+!scripts/
 !dashboard/
 !tools/
-
-# Data/config directories
 !data/
 !keys/
 
-# Allow project files
-!start.mjs
-!restart.sh
-!test-*.mjs
-!getWalletAddress.mjs
+# Allow the contents inside those folders
+!bot/**
+!utils/**
+!scripts/**
+!dashboard/**
+!tools/**
+!data/**
+!keys/**
+

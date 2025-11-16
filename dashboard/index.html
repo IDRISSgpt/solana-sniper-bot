@@ -1,0 +1,244 @@
+<!-- File: dashboard/index.html -->
+<!DOCTYPE html>
+<html lang="en" class="bg-gray-900 text-white">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Solana Sniper Dashboard</title>
+
+    <!-- Early dark-mode to avoid FOUC -->
+    <script>
+      (function () {
+        try {
+          const ls = localStorage.getItem("theme");
+          const prefers = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          const dark = ls ? ls === "dark" : prefers;
+          document.documentElement.classList.toggle("dark", dark);
+        } catch {}
+      })();
+    </script>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>tailwind.config = { darkMode: 'class' };</script>
+  </head>
+
+  <body class="bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100 min-h-screen p-6">
+    <div class="max-w-7xl mx-auto">
+      <div class="flex justify-between items-center mb-6 gap-3 flex-wrap">
+        <h1 class="text-3xl font-bold">📊 Solana Sniper Dashboard</h1>
+
+        <div class="flex items-center gap-3">
+          <!-- live status pill -->
+          <span id="botStatus" class="inline-flex items-center px-2 py-1 rounded text-sm bg-gray-700">
+            Checking…
+          </span>
+
+          <div class="flex gap-2">
+            <button id="downloadCsv" class="bg-blue-500 hover:bg-blue-600 text-white px-3 py-1 rounded">
+              ⬇️ Download PnL CSV
+            </button>
+            <button id="viewPnl" class="bg-amber-500 hover:bg-amber-600 text-white px-3 py-1 rounded">
+              📘 View PnL History
+            </button>
+            <button id="viewAttempts" class="bg-purple-600 hover:bg-purple-700 text-white px-3 py-1 rounded">
+              🧪 View Attempts
+            </button>
+            <button id="toggleTheme"
+                    class="px-3 py-1 bg-gray-200 dark:bg-gray-700 rounded">
+              🌓 Toggle Theme
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="mb-2 text-lg font-semibold">
+        PnL: <span id="pnlSummary">loading...</span>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="min-w-full border border-gray-700">
+          <thead class="bg-gray-800">
+            <tr>
+              <th class="px-4 py-2 border-b text-left">Mint</th>
+              <th class="px-4 py-2 border-b text-left">Buy (SOL)</th>
+              <th class="px-4 py-2 border-b text-left">Current Value</th>
+              <th class="px-4 py-2 border-b text-left">PnL ( % )</th>
+              <th class="px-4 py-2 border-b text-left">Held</th>
+              <th class="px-4 py-2 border-b text-left">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="holdingsTable" class="bg-gray-900 text-sm">
+            <tr>
+              <td colspan="6" class="text-center py-4 text-gray-400">No holdings found.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="attemptsSection" class="mt-10 hidden">
+        <h2 class="text-2xl font-bold mb-2">🧪 Recent Mint Attempts</h2>
+        <pre id="attemptsOutput" class="bg-gray-800 p-4 rounded text-sm whitespace-pre-wrap"></pre>
+      </div>
+    </div>
+
+    <!-- Attempts viewer -->
+    <script>
+      (function () {
+        const btn = document.getElementById('viewAttempts');
+        if (!btn) return;
+        btn.addEventListener('click', async () => {
+          const section = document.getElementById('attemptsSection');
+          const output = document.getElementById('attemptsOutput');
+          section.classList.remove('hidden');
+          try {
+            const res = await fetch('/api/attempts');
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const attempts = await res.json();
+
+            const last = Array.isArray(attempts) ? attempts.slice(-15) : [];
+            if (!last.length) {
+              output.textContent = '✅ No recent attempts.';
+              return;
+            }
+
+            const lines = last.map(entry => {
+              const labelFromType =
+                entry.type === 'bought' ? '✅ BUY' :
+                entry.type === 'failed' ? '❌ FAIL' :
+                entry.type === 'skipped' ? '🚫 SKIP' : null;
+
+              const labelFromStatus =
+                entry.status === 'bought' ? '✅ BUY' :
+                entry.status === 'failed' ? '❌ FAIL' :
+                entry.status === 'retry' ? '🔁 RETRY' :
+                entry.status === 'skipped' ? '🚫 SKIP' : null;
+
+              const label = labelFromType || labelFromStatus || '•';
+              const mint = entry.mint || 'unknown';
+              const reason = entry.reason || (entry.extra && entry.extra.err) || '—';
+              const ts = entry.timestamp || entry.time || entry.ts || '';
+              return `${label} ${mint}\n${reason} | ${ts}`;
+            });
+
+            output.textContent = lines.join('\n\n');
+          } catch (e) {
+            output.textContent = '❌ Failed to fetch attempts.';
+          }
+        });
+      })();
+    </script>
+
+    <!-- Inline fallback (only runs if dashboard.js doesn’t boot) -->
+    <script>
+      (function () {
+        if (window.__SNIPER_DASH_READY__) return; // dashboard.js already booted
+        window.__SNIPER_DASH_READY__ = true;
+
+        // Theme toggle with persistence
+        (function () {
+          const btn = document.getElementById('toggleTheme');
+          if (!btn) return;
+          btn.addEventListener('click', () => {
+            const root = document.documentElement;
+            const next = !root.classList.contains('dark');
+            root.classList.toggle('dark', next);
+            try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch {}
+          });
+        })();
+
+        // Status badge helper (uses /api/status)
+        function setStatusBadge(state, detail) {
+          const el = document.getElementById('botStatus');
+          if (!el) return;
+          const s = {
+            running: { text: 'Active', cls: 'bg-green-700' },
+            paused:  { text: 'Paused', cls: 'bg-yellow-700' },
+            idle:    { text: 'Idle',   cls: 'bg-gray-700' },
+            unknown: { text: 'Unknown',cls: 'bg-gray-700' }
+          }[state] || { text: 'Unknown', cls: 'bg-gray-700' };
+
+          el.className = 'inline-flex items-center px-2 py-1 rounded text-sm ' + s.cls;
+          el.textContent = detail ? (s.text + ' • ' + detail) : s.text;
+        }
+
+        (async function boot() {
+          // Status
+          try {
+            const status = await fetch('/api/status').then(r => r.json());
+            const fresh = status?.running ? 'fresh' : '';
+            setStatusBadge(status?.running ? 'running' : (status?.paused ? 'paused' : 'idle'), fresh);
+          } catch {
+            setStatusBadge('unknown');
+          }
+
+          // PnL summary
+          try {
+            const s = await fetch('/api/pnl').then(r=>r.json());
+            const net = typeof s?.realizedNet === 'number' ? s.realizedNet.toFixed(4) : '0.0000';
+            document.getElementById('pnlSummary').textContent = `${net} SOL (realized)`;
+          } catch {
+            document.getElementById('pnlSummary').textContent = 'n/a';
+          }
+
+          // Holdings
+          try {
+            const rows = await fetch('/api/holdings').then(r=>r.json());
+            const tbody = document.getElementById('holdingsTable');
+            tbody.innerHTML = '';
+            if (!Array.isArray(rows) || rows.length === 0) {
+              tbody.innerHTML = '<tr><td colspan="6" class="text-center py-4 text-gray-400">No holdings found.</td></tr>';
+              return;
+            }
+            const now = Date.now();
+            for (const r of rows) {
+              const buy = Number(r.buyAmount || 0);
+              const cur = Number(r.estSolValue || 0);
+              const pnl = cur - buy;
+              const pct = buy > 0 ? ((pnl / buy) * 100).toFixed(2) : '0.00';
+              const held = r.buyTimestamp ? Math.max(0, Math.floor((now - Date.parse(r.buyTimestamp)) / 60000)) + 'm' : '–';
+              const tr = document.createElement('tr');
+              tr.innerHTML = `
+                <td class="px-4 py-2 border-b font-mono text-xs break-all">${r.symbol || r.mint}</td>
+                <td class="px-4 py-2 border-b">${buy.toFixed(4)}</td>
+                <td class="px-4 py-2 border-b">${cur.toFixed(4)} SOL</td>
+                <td class="px-4 py-2 border-b ${pnl>=0?'text-green-400':'text-red-400'}">${pct}%</td>
+                <td class="px-4 py-2 border-b">${held}</td>
+                <td class="px-4 py-2 border-b">
+                  <button class="px-2 py-1 bg-gray-700 rounded text-xs copyBtn" data-mint="${r.mint}">Copy mint</button>
+                </td>
+              `;
+              tbody.appendChild(tr);
+            }
+            document.querySelectorAll('.copyBtn').forEach(btn=>{
+              btn.addEventListener('click', async () => {
+                try {
+                  await navigator.clipboard.writeText(btn.dataset.mint || '');
+                  btn.textContent = 'Copied!';
+                  setTimeout(()=>btn.textContent='Copy mint', 1200);
+                } catch {}
+              });
+            });
+          } catch (e) {
+            const tbody = document.getElementById('holdingsTable');
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-4 text-red-400">Failed to load holdings.</td></tr>';
+          }
+
+          // Buttons
+          const dl = document.getElementById('downloadCsv');
+          if (dl) dl.addEventListener('click', ()=>{ window.location.href = '/api/pnl.csv'; });
+          const view = document.getElementById('viewPnl');
+          if (view) view.addEventListener('click', async ()=>{
+            try {
+              const s = await fetch('/api/pnl').then(r=>r.json());
+              alert(JSON.stringify(s, null, 2));
+            } catch { alert('Failed to load PnL'); }
+          });
+        })();
+      })();
+    </script>
+
+    <!-- Main dashboard logic (preferred). If it loads, it will set window.__SNIPER_DASH_READY__ -->
+    <script src="dashboard.js" defer></script>
+  </body>
+</html>

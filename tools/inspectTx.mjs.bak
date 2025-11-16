@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+import 'dotenv/config';
+import { Connection } from '@solana/web3.js';
+
+if (process.argv.length < 3) {
+  console.error('Usage: node tools/inspectTx.mjs <TX_SIG> [RPC_URL]');
+  process.exit(1);
+}
+
+const txSig = process.argv[2];
+const RPC_ARG = process.argv[3];
+
+/** choose RPC: explicit arg > RPC_URL env > first entry of RPC_URLS env > helius built URL > fallback */
+const envRpc = process.env.RPC_URL || (process.env.RPC_URLS && process.env.RPC_URLS.split(',')[0]);
+const heliusRpc = process.env.HELIUS_API_KEY ? `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}` : null;
+const RPC = RPC_ARG || envRpc || heliusRpc || 'https://api.mainnet-beta.solana.com';
+
+const maybeToBase58 = (k) => {
+  try {
+    if (typeof k === 'string') return k;
+    if (k === undefined || k === null) return String(k);
+    if (typeof k.toBase58 === 'function') return k.toBase58();
+    // some RPC shapes already expose .pubkey or similar
+    if (k.pubkey && typeof k.pubkey.toBase58 === 'function') return k.pubkey.toBase58();
+    return JSON.stringify(k);
+  } catch {
+    return String(k);
+  }
+};
+
+(async () => {
+  try {
+    console.log('Using RPC:', RPC);
+    const conn = new Connection(RPC, 'confirmed');
+
+    // support versioned transactions
+    const tx = await conn.getTransaction(txSig, { maxSupportedTransactionVersion: 1 });
+
+    if (!tx) {
+      console.error('No transaction found for', txSig);
+      process.exit(2);
+    }
+
+    console.log('--- Basic info ---');
+    console.log('slot:', tx.slot);
+    console.log('blockTime:', tx.blockTime);
+    // signatures may live in different places
+    const signatures = tx.transaction?.signatures ?? tx.signatures ?? tx.meta?.signatures ?? [];
+    console.log('signatures:', signatures);
+
+    // extract account keys from whichever message shape is present
+    let accountKeys = [];
+    const t = tx.transaction;
+    if (t) {
+      if (t.message && Array.isArray(t.message.accountKeys)) {
+        accountKeys = t.message.accountKeys;
+      } else if (t.messageV0 && Array.isArray(t.messageV0.accountKeys)) {
+        accountKeys = t.messageV0.accountKeys;
+      } else if (t.message && Array.isArray(t.message.staticAccountKeys)) {
+        accountKeys = t.message.staticAccountKeys;
+      } else if (Array.isArray(tx.meta?.loadedAddresses?.readonly) || Array.isArray(tx.meta?.loadedAddresses?.writable)) {
+        // fallback: sometimes meta.loadedAddresses contains referenced accounts (rare)
+        accountKeys = [
+          ...(tx.meta.loadedAddresses.readonly || []).map(m => (m?.toString ? m.toString() : m)),
+          ...(tx.meta.loadedAddresses.writable || []).map(m => (m?.toString ? m.toString() : m)),
+        ];
+      }
+    }
+
+    const accountKeysStr = accountKeys.map(k => maybeToBase58(k));
+
+    console.log('\n--- Message account keys (accounts touched) ---');
+    if (accountKeysStr.length === 0) {
+      console.log('(no accountKeys array found in message; showing token balance/account metadata instead)');
+      // show any available meta account references
+      if (tx.meta?.preTokenBalances?.length) {
+        console.log('\n--- preTokenBalances (indexes may reference message accounts) ---');
+        tx.meta.preTokenBalances.forEach(b => {
+          console.log(`index=${b.accountIndex} mint=${b.mint} ui=${b.uiTokenAmount?.uiAmount} owner=${b.owner}`);
+        });
+      }
+      if (tx.meta?.postTokenBalances?.length) {
+        console.log('\n--- postTokenBalances ---');
+        tx.meta.postTokenBalances.forEach(b => {
+          console.log(`index=${b.accountIndex} mint=${b.mint} ui=${b.uiTokenAmount?.uiAmount} owner=${b.owner}`);
+        });
+      }
+      if (tx.meta?.loadedAddresses) {
+        console.log('\n--- meta.loadedAddresses ---');
+        console.log(JSON.stringify(tx.meta.loadedAddresses, null, 2));
+      }
+    } else {
+      accountKeysStr.forEach((k, i) => {
+        console.log(`${i}: ${k}`);
+      });
+    }
+
+    const resolveAccount = (idx) => {
+      if (typeof idx === 'number' && accountKeys[idx]) return maybeToBase58(accountKeys[idx]);
+      return String(idx);
+    };
+
+    // top-level instructions: try multiple locations
+    const topInstructions = (t?.message?.instructions) || (t?.messageV0?.instructions) || (t?.message?.instructions) || [];
+    console.log('\n--- Top-level Instructions ---');
+    if (!topInstructions || topInstructions.length === 0) {
+      console.log('(no top-level instructions found in transaction.message*)');
+    } else {
+      topInstructions.forEach((ix, i) => {
+        // program id may be programIdIndex (number) or programId (object/string)
+        const programId = (ix.programIdIndex !== undefined) ? resolveAccount(ix.programIdIndex) :
+                          (ix.programId ? maybeToBase58(ix.programId) : 'unknown');
+        const accounts = (ix.accounts || []).map(a => resolveAccount(a));
+        // show a short snippet of data (base64 or string length)
+        const dataLen = ix.data ? (typeof ix.data === 'string' ? ix.data.length : (ix.data.length ?? 0)) : 0;
+        console.log(`instr[${i}] programId=${programId} accounts=[${accounts.join(', ')}] dataLen=${dataLen}`);
+      });
+    }
+
+    // print inner instructions if present
+    if (tx.meta?.innerInstructions && tx.meta.innerInstructions.length) {
+      console.log('\n--- Inner instructions (from meta.innerInstructions) ---');
+      tx.meta.innerInstructions.forEach((block, idx) => {
+        console.log(`inner block ${idx} (index ${block.index}):`);
+        block.instructions.forEach((ix, i) => {
+          const prog = (ix.programIdIndex !== undefined) ? resolveAccount(ix.programIdIndex) : (ix.programId ? maybeToBase58(ix.programId) : 'unknown');
+          const accts = (ix.accounts || []).map(a => resolveAccount(a));
+          const dataLen = ix.data ? (typeof ix.data === 'string' ? ix.data.length : (ix.data.length ?? 0)) : 0;
+          console.log(`  inner[${i}] programId=${prog} accounts=[${accts.join(', ')}] dataLen=${dataLen}`);
+        });
+      });
+    } else {
+      console.log('\n(no inner instructions present)');
+    }
+
+    console.log('\n--- Post token balances ---');
+    (tx.meta?.postTokenBalances || []).forEach(b => {
+      console.log(`${b.accountIndex} mint=${b.mint} ui=${b.uiTokenAmount?.uiAmount} owner=${b.owner}`);
+    });
+
+    console.log('\n--- Pre token balances ---');
+    (tx.meta?.preTokenBalances || []).forEach(b => {
+      console.log(`${b.accountIndex} mint=${b.mint} ui=${b.uiTokenAmount?.uiAmount} owner=${b.owner}`);
+    });
+
+    console.log('\n--- Logs ---');
+    (tx.meta?.logMessages || []).forEach(l => console.log(l));
+
+    console.log('\nDone. Paste the programId= lines and the Logs block here and I will identify the DEX/program used.');
+  } catch (err) {
+    console.error('Error inspecting tx:', err);
+    process.exit(3);
+  }
+})();

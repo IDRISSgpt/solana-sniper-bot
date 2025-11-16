@@ -1,0 +1,236 @@
+<!-- File: dashboard/pnl.html -->
+<!DOCTYPE html>
+<html lang="en" class="bg-gray-900 text-white">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <meta name="color-scheme" content="dark light" />
+    <title>Solana Sniper – PnL History</title>
+
+    <!-- Early theme to avoid FOUC -->
+    <script>
+      (function () {
+        try {
+          const saved = localStorage.getItem("theme");
+          const prefers = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          const dark = saved ? saved === "dark" : prefers;
+          document.documentElement.classList.toggle("dark", dark);
+        } catch {}
+      })();
+    </script>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>tailwind.config = { darkMode: 'class' };</script>
+  </head>
+  <body class="bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100 min-h-screen p-6">
+    <div class="max-w-7xl mx-auto">
+      <div class="flex justify-between items-center mb-6 gap-3 flex-wrap">
+        <h1 class="text-3xl font-bold">📘 PnL History</h1>
+        <div class="flex items-center gap-3">
+          <span id="botStatus" class="inline-flex items-center px-2 py-1 rounded text-sm bg-gray-700">Checking…</span>
+          <div class="flex gap-2">
+            <a id="downloadCsv" href="/api/pnl.csv"
+               class="bg-blue-500 hover:bg-blue-600 text-white px-3 py-1 rounded">⬇️ Download CSV</a>
+            <a href="/"
+               class="bg-gray-600 hover:bg-gray-700 text-white px-3 py-1 rounded">🏠 Back to Dashboard</a>
+            <button id="toggleTheme"
+                    class="px-3 py-1 bg-gray-200 dark:bg-gray-700 rounded">🌓 Toggle Theme</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
+        <div class="p-4 rounded-lg shadow bg-white dark:bg-gray-800 border dark:border-gray-700">
+          <div class="text-sm text-gray-500 dark:text-gray-400">Realized Net (SOL)</div>
+          <div id="sumNet" class="text-2xl font-semibold mt-1">…</div>
+        </div>
+        <div class="p-4 rounded-lg shadow bg-white dark:bg-gray-800 border dark:border-gray-700">
+          <div class="text-sm text-gray-500 dark:text-gray-400">Buys</div>
+          <div id="sumBuys" class="text-2xl font-semibold mt-1">…</div>
+        </div>
+        <div class="p-4 rounded-lg shadow bg-white dark:bg-gray-800 border dark:border-gray-700">
+          <div class="text-sm text-gray-500 dark:text-gray-400">Sells</div>
+          <div id="sumSells" class="text-2xl font-semibold mt-1">…</div>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="min-w-full border border-gray-700">
+          <thead class="bg-gray-800">
+            <tr>
+              <th class="px-4 py-2 border-b text-left">Time</th>
+              <th class="px-4 py-2 border-b text-left">Mint</th>
+              <th class="px-4 py-2 border-b text-left">Side</th>
+              <th class="px-4 py-2 border-b text-left">Amount (SOL)</th>
+              <th class="px-4 py-2 border-b text-left">Fee (SOL)</th>
+              <th class="px-4 py-2 border-b text-left">Tx</th>
+            </tr>
+          </thead>
+          <tbody id="tradesBody" class="bg-gray-900 text-sm">
+            <tr>
+              <td colspan="6" class="text-center py-4 text-gray-400">Loading…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <script>
+      // Theme toggle + persist
+      document.getElementById('toggleTheme')?.addEventListener('click', () => {
+        const root = document.documentElement;
+        const next = !root.classList.contains('dark');
+        root.classList.toggle('dark', next);
+        try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch {}
+      });
+
+      const fmt4 = (n) => Number.isFinite(n) ? n.toFixed(4) : '0.0000';
+      const esc  = (s='') => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      const solscanTx = (sig) => `https://solscan.io/tx/${encodeURIComponent(sig)}`;
+      const solscanMint = (mint) => `https://solscan.io/token/${encodeURIComponent(mint)}`;
+      const when = (t) => {
+        const d = (typeof t === 'string') ? new Date(t) : new Date(Number(t));
+        return isNaN(d.getTime()) ? '—' : d.toLocaleString();
+      };
+
+      async function refreshStatus() {
+        const el = document.getElementById('botStatus');
+        try {
+          const res = await fetch('/api/status', { cache: 'no-store' });
+          if (!res.ok) throw new Error();
+          const js = await res.json();
+          const paused = !!js.paused;
+          const last = Number(js.lastHeartbeat ?? js.lastMintTs ?? 0);
+          const fresh = Number.isFinite(last) && (Date.now() - last) <= 120000;
+          let text = 'Idle', cls = 'bg-gray-700';
+          if (paused) { text = 'Paused'; cls = 'bg-yellow-700'; }
+          else if (fresh) { text = 'Active'; cls = 'bg-green-700'; }
+          el.textContent = text;
+          el.className = 'inline-flex items-center px-2 py-1 rounded text-sm ' + cls;
+        } catch {
+          el.textContent = 'Unknown';
+          el.className = 'inline-flex items-center px-2 py-1 rounded text-sm bg-gray-700';
+        }
+      }
+
+      async function loadSummary() {
+        try {
+          const res = await fetch('/api/pnl', { cache: 'no-store' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const json = await res.json();
+
+          const realizedNet =
+            Number.isFinite(json.realizedNet) ? Number(json.realizedNet)
+            : Number.isFinite(json.totalProfit) ? Number(json.totalProfit)
+            : 0;
+          const buys =
+            Number.isFinite(json.buys) ? Number(json.buys)
+            : Number.isFinite(json.totalBuys) ? Number(json.totalBuys)
+            : 0;
+          const sells =
+            Number.isFinite(json.sells) ? Number(json.sells)
+            : Number.isFinite(json.totalSells) ? Number(json.totalSells)
+            : 0;
+
+          document.getElementById('sumNet').textContent   = fmt4(realizedNet);
+          document.getElementById('sumBuys').textContent  = String(buys);
+          document.getElementById('sumSells').textContent = String(sells);
+        } catch (e) {
+          document.getElementById('sumNet').textContent   = '—';
+          document.getElementById('sumBuys').textContent  = '—';
+          document.getElementById('sumSells').textContent = '—';
+          console.error('[pnl] summary error:', e);
+        }
+      }
+
+      function normalizeTrade(t) {
+        const sideRaw = (t.side || t.type || '').toString().toUpperCase();
+        const side = sideRaw === 'SELL' ? 'SELL' : 'BUY';
+
+        // choose buy vs sell fields sanely, with fallbacks
+        const amount = side === 'SELL'
+          ? Number(t.sellAmount ?? t.amountSol ?? t.amount ?? 0)
+          : Number(t.buyAmount  ?? t.amountSol ?? t.amount ?? 0);
+
+        const fee = (() => {
+          const lam = Number(t.feeLamports);
+          if (Number.isFinite(lam) && lam > 0) return lam / 1e9;
+          if (side === 'SELL') return Number(t.feeSellSol ?? t.feeSol ?? 0);
+          return Number(t.feeBuySol ?? t.feeSol ?? 0);
+        })();
+
+        const time = t.time || t.ts || t.timestamp || null;
+        const mint = t.mint || t.token || '';
+        const txid = t.txid || t.signature || '';
+
+        return { time, side, mint, amount: Number(amount) || 0, fee: Number(fee) || 0, txid };
+      }
+
+      async function loadTrades() {
+        const body = document.getElementById('tradesBody');
+        try {
+          const res = await fetch('/api/trades?limit=1000', { cache: 'no-store' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const js = await res.json();
+          const arr = Array.isArray(js.trades) ? js.trades : [];
+          const rows = arr.map(normalizeTrade);
+
+          body.innerHTML = '';
+          if (!rows.length) {
+            body.innerHTML = `<tr><td colspan="6" class="text-center py-4 text-gray-400">No PnL entries yet.</td></tr>`;
+            return;
+          }
+
+          rows.sort((a,b) => (new Date(b.time || 0)) - (new Date(a.time || 0)));
+
+          for (const r of rows) {
+            const linkTx = r.txid
+              ? `<a class="underline decoration-dotted text-blue-400" target="_blank" rel="noopener noreferrer" href="${solscanTx(r.txid)}">${esc(r.txid.slice(0,8))}…</a>`
+              : '—';
+            const linkMint = r.mint
+              ? `<a class="text-xs underline decoration-dotted text-blue-400" target="_blank" rel="noopener noreferrer" href="${solscanMint(r.mint)}">Solscan</a>`
+              : '';
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+              <td class="px-4 py-2 border-b">${esc(when(r.time))}</td>
+              <td class="px-4 py-2 border-b">
+                <div class="flex flex-col gap-1">
+                  <span class="break-all">${esc(r.mint || '—')}</span>
+                  ${linkMint}
+                </div>
+              </td>
+              <td class="px-4 py-2 border-b">${esc(r.side)}</td>
+              <td class="px-4 py-2 border-b">${fmt4(r.amount)}</td>
+              <td class="px-4 py-2 border-b">${fmt4(r.fee)}</td>
+              <td class="px-4 py-2 border-b">${linkTx}</td>
+            `;
+            body.appendChild(tr);
+          }
+        } catch (e) {
+          body.innerHTML = `<tr><td colspan="6" class="text-center py-4 text-red-400">Error loading PnL</td></tr>`;
+          console.error('[pnl] trades error:', e);
+        }
+      }
+
+      // Throttle polling when tab is hidden
+      let statusTimer, pnlTimer, fast = true;
+      function schedule() {
+        clearInterval(statusTimer); clearInterval(pnlTimer);
+        const statusMs = fast ? 10000 : 30000;
+        const pnlMs    = fast ? 15000 : 45000;
+        statusTimer = setInterval(refreshStatus, statusMs);
+        pnlTimer    = setInterval(() => { loadSummary(); loadTrades(); }, pnlMs);
+      }
+      document.addEventListener('visibilitychange', () => {
+        fast = !document.hidden;
+        schedule();
+      });
+
+      // Initial load
+      (async function boot() {
+        await Promise.all([refreshStatus(), loadSummary(), loadTrades()]);
+        schedule();
+      })();
+    </script>
+  </body>
+</html>
