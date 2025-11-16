@@ -21,16 +21,22 @@
 //   dsFetchTokenPairs(mint)     -> Dexscreener pairs (filtered, normalized, sorted)
 //   dsFetchPairs(mint)          -> alias of dsFetchTokenPairs
 //   mapOnlyDexes                -> passthrough from venueRouter (compat)
+//
+// Patch:
+// - Use jFetchJson and parse response correctly
+// - Make venueRouter.mapOnlyDexes optional via dynamic import with fallback
+// - Respect env JUP_MAX_ACCOUNTS in applyOnlyDexesFlags
 
 import dotenv from 'dotenv';
 dotenv.config();
 
 // ─────────────────────────── Dexscreener helpers (NEW) ─────────────────────
-import { jFetch } from './http.mjs';
+import { jFetchJson } from './http.mjs';
 import { log } from './logger.mjs';
 // Optional passthrough (other modules sometimes import this from here)
-import { mapOnlyDexes as _mapOnlyDexes } from './venueRouter.mjs';
-export const mapOnlyDexes = _mapOnlyDexes;
+let mapOnlyDexes = (x) => String(x ?? '');
+try { ({ mapOnlyDexes } = await import('./venueRouter.mjs')); } catch {}
+export { mapOnlyDexes };
 
 const WSOL = 'So11111111111111111111111111111111111111112';
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -95,12 +101,17 @@ export async function dsFetchTokenPairs(mint) {
 
   const url = `https://api.dexscreener.com/latest/dex/tokens/${mint}`;
   try {
-    const res = await jFetch(url, {
+    const { ok, status, json } = await jFetchJson(url, {
       timeout: DS_TIMEOUT_MS,
       headers: { accept: 'application/json' },
     });
 
-    const pairs = Array.isArray(res?.pairs) ? res.pairs : [];
+    if (!ok) {
+      log(`[dexPrefs] 🛰️ Dexscreener ${status} for ${mint}`, 'DEX');
+      return [];
+    }
+
+    const pairs = Array.isArray(json?.pairs) ? json.pairs : [];
     if (!pairs.length) {
       log(`[dexPrefs] 🛰️ No Dexscreener pairs for ${mint}`, 'DEX');
       return [];
@@ -341,5 +352,5 @@ export function applyOnlyDexesFlags(qs, input) {
   // Recommended low-risk flags for snipers
   qs.append('onlyDirectRoutes', 'true');
   qs.append('restrictIntermediateTokens', 'true');
-  qs.append('maxAccounts', '64');
+  qs.append('maxAccounts', String(process.env.JUP_MAX_ACCOUNTS ?? 64));
 }
